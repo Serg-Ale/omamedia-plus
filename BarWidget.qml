@@ -276,7 +276,7 @@ BarWidget {
   }
 
   visible: hasMedia
-  implicitWidth: hasMedia ? row.implicitWidth + Style.space(14) : 0
+  implicitWidth: hasMedia ? row.implicitWidth + Style.space(22) : 0
   implicitHeight: barSize
 
   Item {
@@ -347,7 +347,7 @@ BarWidget {
     id: row
     z: 1
     anchors.centerIn: parent
-    spacing: Style.space(6)
+    spacing: Style.space(10)
 
     Loader {
       id: appIcon
