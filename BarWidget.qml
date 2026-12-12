@@ -242,9 +242,19 @@ BarWidget {
   property color artColor2: "transparent"
   property string faviconPath: ""
   readonly property string rawArtUrl: activePlayer && activePlayer.trackArtUrl ? String(activePlayer.trackArtUrl) : ""
-  readonly property bool browserLogoArt: rawArtUrl !== ""
+  // Chrome also writes real artwork (YouTube thumbnails...) to the same kind of
+  // temp file, so tell the two apart by shape: its logo is a 256x256 square.
+  readonly property bool browserTempArt: rawArtUrl !== ""
     && /^file:\/\/\/tmp\/\.[^\/]+$/.test(rawArtUrl)
     && /chrom|brave|edge|vivaldi/i.test(String(activePlayer.dbusName || "") + " " + String(activePlayer.identity || ""))
+  readonly property bool browserLogoArt: browserTempArt
+    && logoProbe.status === Image.Ready && logoProbe.implicitWidth === 256 && logoProbe.implicitHeight === 256
+  Image {
+    id: logoProbe
+    visible: false
+    asynchronous: true
+    source: root.browserTempArt ? root.rawArtUrl : ""
+  }
   readonly property string faviconUrl: browserLogoArt && faviconPath !== "" ? "file://" + faviconPath : ""
   readonly property bool faviconMode: faviconUrl !== ""
   // Cover to blur: none when it is just the browser logo.
@@ -798,20 +808,44 @@ BarWidget {
             visible: root.activePlayer && root.activePlayer.length > 0
 
             Rectangle {
+              id: progressTrack
               width: parent.width
               height: 4
               radius: 2
               color: "#33ffffff"
+              // >= 0 while the user drags: the fill follows the pointer and the
+              // seek is only sent on release.
+              property real dragRatio: -1
 
               Rectangle {
                 id: progressFill
-                property real progressRatio: root.activePlayer && root.activePlayer.length > 0
+                property real progressRatio: progressTrack.dragRatio >= 0 ? progressTrack.dragRatio
+                  : root.activePlayer && root.activePlayer.length > 0
                   ? Math.max(0, Math.min(1, root.activePlayer.position / root.activePlayer.length))
                   : 0
                 width: parent.width * progressRatio
                 height: parent.height
                 radius: 2
                 color: "white"
+              }
+
+              MouseArea {
+                id: seekArea
+                anchors.fill: parent
+                anchors.topMargin: -Style.space(8)
+                anchors.bottomMargin: -Style.space(8)
+                z: 2
+                enabled: !!root.activePlayer && root.activePlayer.canSeek && root.activePlayer.length > 0
+                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                function ratioAt(x) { return Math.max(0, Math.min(1, x / width)) }
+                onPressed: function(mouse) { progressTrack.dragRatio = ratioAt(mouse.x) }
+                onPositionChanged: function(mouse) { if (pressed) progressTrack.dragRatio = ratioAt(mouse.x) }
+                onCanceled: progressTrack.dragRatio = -1
+                onReleased: function(mouse) {
+                  var ratio = ratioAt(mouse.x)
+                  progressTrack.dragRatio = -1
+                  if (root.activePlayer) root.activePlayer.position = ratio * root.activePlayer.length
+                }
               }
 
               Canvas {
@@ -869,7 +903,9 @@ BarWidget {
               width: parent.width
               Text {
                 id: elapsedText
-                text: root.formatTime(root.activePlayer ? root.activePlayer.position : 0)
+                text: root.formatTime(root.activePlayer
+                  ? (progressTrack.dragRatio >= 0 ? progressTrack.dragRatio * root.activePlayer.length : root.activePlayer.position)
+                  : 0)
                 color: "#cccccc"
                 font.family: root.bar.fontFamily
                 font.pixelSize: Style.font.caption
