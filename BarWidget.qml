@@ -230,6 +230,44 @@ BarWidget {
 
   property real maxLabelWidth: 180
 
+  // ------------------------------------------------------ island colour
+  // Dominant colour of the album art, tinted into a pill behind the widget.
+  property color artColor: "transparent"
+  readonly property bool hasArtColor: artColor.a > 0
+  readonly property color islandFg: (hasArtColor || island.hasCover) ? "white" : bar.barForeground
+
+  Canvas {
+    id: probe
+    width: 16
+    height: 16
+    visible: false
+    property string url: root.activePlayer && root.activePlayer.trackArtUrl ? String(root.activePlayer.trackArtUrl) : ""
+    onUrlChanged: {
+      if (url) loadImage(url)
+      else root.artColor = "transparent"
+    }
+    Component.onCompleted: if (url) loadImage(url)
+    onImageLoaded: requestPaint()
+    onPaint: {
+      if (!url || !isImageLoaded(url)) return
+      var ctx = getContext("2d")
+      ctx.clearRect(0, 0, 16, 16)
+      ctx.drawImage(url, 0, 0, 16, 16)
+      var d = ctx.getImageData(0, 0, 16, 16).data
+      var r = 0, g = 0, b = 0, wsum = 0
+      for (var i = 0; i < d.length; i += 4) {
+        var chroma = (Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2])) / 255
+        var w = (chroma + 0.05) * (chroma + 0.05)
+        r += d[i] * w; g += d[i + 1] * w; b += d[i + 2] * w; wsum += w
+      }
+      if (wsum <= 0) return
+      var c = Qt.rgba(r / wsum / 255, g / wsum / 255, b / wsum / 255, 1)
+      var h = c.hslHue < 0 ? 0 : c.hslHue
+      var sat = c.hslHue < 0 ? 0 : Math.min(0.85, Math.max(c.hslSaturation, 0.35))
+      root.artColor = Qt.hsla(h, sat, Math.min(0.38, Math.max(0.22, c.hslLightness)), 1)
+    }
+  }
+
   Timer {
     running: root.activePlayer && root.activePlayer.isPlaying
     interval: 1000
@@ -241,28 +279,136 @@ BarWidget {
   implicitWidth: hasMedia ? row.implicitWidth + Style.space(14) : 0
   implicitHeight: barSize
 
+  Item {
+    id: island
+    anchors.fill: parent
+    anchors.topMargin: Style.space(3)
+    anchors.bottomMargin: Style.space(3)
+
+    readonly property bool hasCover: cover.status === Image.Ready
+
+    // Fallback pill: dominant colour (or neutral) until/unless the cover loads.
+    Rectangle {
+      anchors.fill: parent
+      radius: height / 2
+      color: root.hasArtColor ? root.artColor : Qt.rgba(root.bar.barForeground.r, root.bar.barForeground.g, root.bar.barForeground.b, 0.1)
+      Behavior on color { ColorAnimation { duration: 500 } }
+    }
+
+    Item {
+      id: coverSource
+      anchors.fill: parent
+      visible: false
+      layer.enabled: true
+      layer.smooth: true
+
+      Image {
+        id: cover
+        anchors.fill: parent
+        fillMode: Image.PreserveAspectCrop
+        asynchronous: true
+        smooth: true
+        source: root.activePlayer && root.activePlayer.trackArtUrl ? root.activePlayer.trackArtUrl : ""
+      }
+
+      // Darken so the white text stays readable on light covers.
+      Rectangle {
+        anchors.fill: parent
+        color: Qt.rgba(0, 0, 0, 0.5)
+      }
+    }
+
+    Rectangle {
+      id: coverMask
+      anchors.fill: parent
+      radius: height / 2
+      color: "white"
+      visible: false
+      layer.enabled: true
+    }
+
+    MultiEffect {
+      anchors.fill: parent
+      source: coverSource
+      blurEnabled: true
+      blur: 1.0
+      blurMax: 48
+      saturation: 0.25
+      maskEnabled: true
+      maskSource: coverMask
+      maskThresholdMin: 0.5
+      maskSpreadAtMin: 1.0
+      opacity: island.hasCover ? 1 : 0
+      Behavior on opacity { NumberAnimation { duration: 500 } }
+    }
+  }
+
   Row {
     id: row
+    z: 1
     anchors.centerIn: parent
     spacing: Style.space(6)
 
-    Text {
-      id: glyph
+    Loader {
+      id: appIcon
+      active: root.hasSource
+      width: Math.round(Style.font.body * 1.3)
+      height: width
       anchors.verticalCenter: parent.verticalCenter
-      text: root.playIcon
-      color: activePlayer && activePlayer.isPlaying ? root.bar.barForeground : Qt.darker(root.bar.barForeground, 1.5)
-      font.family: root.bar.fontFamily
-      font.pixelSize: Style.font.body
-      Behavior on color {
-        enabled: !root.bar || root.bar.foregroundAnimationEnabled
-        ColorAnimation { duration: 160 }
+      sourceComponent: Item {
+        Image {
+          id: appImg
+          anchors.fill: parent
+          fillMode: Image.PreserveAspectFit
+          sourceSize.width: width * Screen.devicePixelRatio
+          sourceSize.height: height * Screen.devicePixelRatio
+          source: root.source.icon
+          asynchronous: true
+          smooth: true
+          visible: status === Image.Ready
+        }
+        Text {
+          anchors.centerIn: parent
+          text: root.source.iconGlyph || "󰝚"
+          color: root.islandFg
+          font.family: root.bar ? root.bar.fontFamily : ""
+          font.pixelSize: Style.font.body
+          visible: root.source.icon === "" || appImg.status !== Image.Ready
+        }
+      }
+    }
+
+    Repeater {
+      model: [
+        { icon: "󰒮", action: "previous", enabled: !!root.activePlayer && root.activePlayer.canGoPrevious },
+        { icon: root.playIcon, action: "playPause", enabled: true, main: true },
+        { icon: "󰒭", action: "next", enabled: !!root.activePlayer && root.activePlayer.canGoNext }
+      ]
+      delegate: Text {
+        id: btn
+        required property var modelData
+        anchors.verticalCenter: parent.verticalCenter
+        text: modelData.icon
+        color: root.islandFg
+        opacity: !modelData.enabled ? 0.35 : (btnArea.containsMouse ? 1.0 : 0.8)
+        font.family: root.bar ? root.bar.fontFamily : ""
+        font.pixelSize: modelData.main ? Style.font.body + 2 : Style.font.body
+        MouseArea {
+          id: btnArea
+          anchors.fill: parent
+          anchors.margins: -Style.space(3)
+          hoverEnabled: true
+          enabled: modelData.enabled
+          cursorShape: Qt.PointingHandCursor
+          onClicked: if (root.mediaService) root.mediaService.runAction(modelData.action, false)
+        }
       }
     }
 
     Item {
       id: scrollClip
       width: Math.min(root.maxLabelWidth, labelText.implicitWidth)
-      height: glyph.height
+      height: Style.font.body + 6
       clip: true
       anchors.verticalCenter: parent.verticalCenter
       visible: !root.bar.vertical && (root.title !== "" || root.artist !== "")
@@ -270,7 +416,7 @@ BarWidget {
       Text {
         id: labelText
         text: root.title + (root.artist ? " · " + root.artist : "")
-        color: root.bar.barForeground
+        color: root.islandFg
         font.family: root.bar.fontFamily
         font.pixelSize: Style.font.body
         anchors.verticalCenter: parent.verticalCenter
