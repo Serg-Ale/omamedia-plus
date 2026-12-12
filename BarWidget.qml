@@ -286,6 +286,7 @@ BarWidget {
     anchors.bottomMargin: Style.space(3)
 
     readonly property bool hasCover: cover.status === Image.Ready
+    clip: true
 
     // Fallback pill: dominant colour (or neutral) until/unless the cover loads.
     Rectangle {
@@ -333,6 +334,7 @@ BarWidget {
       blurEnabled: true
       blur: 1.0
       blurMax: 48
+      autoPaddingEnabled: false
       saturation: 0.25
       maskEnabled: true
       maskSource: coverMask
