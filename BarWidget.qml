@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import Quickshell.Io
 import Quickshell.Services.Mpris
 import Quickshell.Services.Pipewire
 import qs.Ui
@@ -234,26 +235,65 @@ BarWidget {
   // Dominant colour of the album art, tinted into a pill behind the widget.
   property color artColor: "transparent"
   readonly property bool hasArtColor: artColor.a > 0
+
+  // Browsers (Chromium family) publish their own logo as the "cover". When that
+  // happens, use the site's favicon instead: a gradient of its palette behind a
+  // crisp icon, rather than a blur of the browser logo.
+  property color artColor2: "transparent"
+  property string faviconPath: ""
+  readonly property string rawArtUrl: activePlayer && activePlayer.trackArtUrl ? String(activePlayer.trackArtUrl) : ""
+  readonly property bool browserLogoArt: rawArtUrl !== ""
+    && /^file:\/\/\/tmp\/\.[^\/]+$/.test(rawArtUrl)
+    && /chrom|brave|edge|vivaldi/i.test(String(activePlayer.dbusName || "") + " " + String(activePlayer.identity || ""))
+  readonly property string faviconUrl: browserLogoArt && faviconPath !== "" ? "file://" + faviconPath : ""
+  readonly property bool faviconMode: faviconUrl !== ""
+  // Cover to blur: none when it is just the browser logo.
+  readonly property string coverUrl: browserLogoArt ? "" : rawArtUrl
+  readonly property string lookupTitle: browserLogoArt && activePlayer ? String(activePlayer.trackTitle || "") : ""
+  onLookupTitleChanged: {
+    faviconPath = ""
+    artColor = "transparent"
+    artColor2 = "transparent"
+    if (lookupTitle !== "") faviconTimer.restart()
+  }
+  Component.onCompleted: if (lookupTitle !== "") faviconTimer.restart()
+  Timer {
+    id: faviconTimer
+    interval: 300
+    onTriggered: {
+      faviconProc.running = false
+      faviconProc.command = ["python3", "-I", Qt.resolvedUrl("favicon.py").toString().replace("file://", ""), root.lookupTitle]
+      faviconProc.running = true
+    }
+  }
+  Process {
+    id: faviconProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.faviconPath = String(text || "").trim()
+    }
+  }
   readonly property color islandFg: (hasArtColor || island.hasCover) ? "white" : bar.barForeground
 
   Canvas {
     id: probe
-    width: 16
-    height: 16
+    width: 32
+    height: 32
     visible: false
-    property string url: root.activePlayer && root.activePlayer.trackArtUrl ? String(root.activePlayer.trackArtUrl) : ""
+    property string url: root.browserLogoArt ? root.faviconUrl : root.rawArtUrl
     onUrlChanged: {
-      if (url) loadImage(url)
-      else root.artColor = "transparent"
+      if (url) { loadImage(url); if (isImageLoaded(url)) requestPaint() }
+      else { root.artColor = "transparent"; root.artColor2 = "transparent" }
     }
     Component.onCompleted: if (url) loadImage(url)
     onImageLoaded: requestPaint()
     onPaint: {
       if (!url || !isImageLoaded(url)) return
       var ctx = getContext("2d")
-      ctx.clearRect(0, 0, 16, 16)
-      ctx.drawImage(url, 0, 0, 16, 16)
-      var d = ctx.getImageData(0, 0, 16, 16).data
+      ctx.clearRect(0, 0, 32, 32)
+      ctx.drawImage(url, 0, 0, 32, 32)
+      var d = ctx.getImageData(0, 0, 32, 32).data
+      if (root.faviconMode) { root.paletteFromFavicon(d); return }
       var r = 0, g = 0, b = 0, wsum = 0
       for (var i = 0; i < d.length; i += 4) {
         var chroma = (Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2])) / 255
@@ -265,6 +305,42 @@ BarWidget {
       var h = c.hslHue < 0 ? 0 : c.hslHue
       var sat = c.hslHue < 0 ? 0 : Math.min(0.85, Math.max(c.hslSaturation, 0.35))
       root.artColor = Qt.hsla(h, sat, Math.min(0.38, Math.max(0.22, c.hslLightness)), 1)
+    }
+  }
+
+  // Two most characteristic colours of a small icon (saturation x frequency),
+  // darkened so white text stays readable.
+  function paletteFromFavicon(d) {
+    var buckets = {}
+    for (var i = 0; i < d.length; i += 4) {
+      if (d[i + 3] < 128) continue
+      var k = (d[i] >> 5) * 64 + (d[i + 1] >> 5) * 8 + (d[i + 2] >> 5)
+      buckets[k] = (buckets[k] || 0) + 1
+    }
+    var list = []
+    for (var key in buckets) {
+      var kk = parseInt(key)
+      var c = Qt.rgba(((kk >> 6) * 32 + 16) / 255, (((kk >> 3) & 7) * 32 + 16) / 255, ((kk & 7) * 32 + 16) / 255, 1)
+      var sat = c.hslSaturation
+      var light = c.hslLightness
+      list.push({ c: c, score: buckets[key] * Math.pow(sat, 1.5) * (1 - Math.abs(light - 0.5) * 1.2) })
+    }
+    if (list.length === 0) return
+    list.sort(function(a, b) { return b.score - a.score })
+    var first = list[0].c
+    var second = null
+    for (var j = 1; j < list.length; j++) {
+      var o = list[j].c
+      if (Math.abs(o.r - first.r) + Math.abs(o.g - first.g) + Math.abs(o.b - first.b) > 0.35) { second = o; break }
+    }
+    var h1 = first.hslHue < 0 ? 0 : first.hslHue
+    var s1 = first.hslHue < 0 ? 0 : Math.min(0.8, Math.max(first.hslSaturation, 0.35))
+    root.artColor = Qt.hsla(h1, s1, 0.28, 1)
+    if (second) {
+      var h2 = second.hslHue < 0 ? h1 : second.hslHue
+      root.artColor2 = Qt.hsla(h2, Math.min(0.5, Math.max(second.hslSaturation * 0.6, 0.2)), 0.2, 1)
+    } else {
+      root.artColor2 = Qt.hsla(h1, s1 * 0.7, 0.16, 1)
     }
   }
 
@@ -294,6 +370,19 @@ BarWidget {
       radius: height / 2
       color: root.hasArtColor ? root.artColor : Qt.rgba(root.bar.barForeground.r, root.bar.barForeground.g, root.bar.barForeground.b, 0.1)
       Behavior on color { ColorAnimation { duration: 500 } }
+      visible: !root.faviconMode
+    }
+
+    // Favicon mode: palette gradient instead of a blurred cover.
+    Rectangle {
+      anchors.fill: parent
+      radius: height / 2
+      visible: root.faviconMode && root.artColor2.a > 0
+      gradient: Gradient {
+        orientation: Gradient.Horizontal
+        GradientStop { position: 0.0; color: root.artColor }
+        GradientStop { position: 1.0; color: root.artColor2 }
+      }
     }
 
     Item {
@@ -309,7 +398,7 @@ BarWidget {
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
         smooth: true
-        source: root.activePlayer && root.activePlayer.trackArtUrl ? root.activePlayer.trackArtUrl : ""
+        source: root.coverUrl
       }
 
       // Darken so the white text stays readable on light covers.
@@ -364,7 +453,7 @@ BarWidget {
           fillMode: Image.PreserveAspectFit
           sourceSize.width: width * Screen.devicePixelRatio
           sourceSize.height: height * Screen.devicePixelRatio
-          source: root.source.icon
+          source: root.faviconMode ? root.faviconUrl : root.source.icon
           asynchronous: true
           smooth: true
           visible: status === Image.Ready
@@ -516,7 +605,7 @@ BarWidget {
             anchors.fill: parent
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
-            source: root.activePlayer && root.activePlayer.trackArtUrl ? root.activePlayer.trackArtUrl : ""
+            source: root.coverUrl
             visible: source !== ""
           }
 
@@ -527,7 +616,7 @@ BarWidget {
             font.family: root.bar.fontFamily
             font.pixelSize: Style.font.displayLarge
             opacity: 0.3
-            visible: !root.activePlayer || !root.activePlayer.trackArtUrl
+            visible: !root.activePlayer || root.coverUrl === ""
           }
 
           Rectangle {
