@@ -111,7 +111,10 @@ BarWidget {
   }
 
   function playerLabel(player) {
-    return player ? (player.identity || player.desktopEntry || "") : ""
+    if (!player) return ""
+    var label = String(player.identity || player.desktopEntry || "").replace(/^Mozilla\s+/i, "")
+    if (label === "zen") return "Zen"
+    return label
   }
 
   function cleanTrackText(value) {
@@ -168,6 +171,7 @@ BarWidget {
       "google-chrome": ["chrome"],
       "chromium": ["chromium-browser"],
       "firefox": ["firefox-esr"],
+      "zen": ["zen-browser"],
       "youtube music": ["youtube-music", "youtube"],
       "youtube-music": ["youtube-music", "youtube"],
       "youtube": ["youtube"]
@@ -247,8 +251,11 @@ BarWidget {
   readonly property bool browserTempArt: rawArtUrl !== ""
     && /^file:\/\/\/tmp\/\.[^\/]+$/.test(rawArtUrl)
     && /chrom|brave|edge|vivaldi/i.test(String(activePlayer.dbusName || "") + " " + String(activePlayer.identity || ""))
-  readonly property bool browserLogoArt: browserTempArt
-    && logoProbe.status === Image.Ready && logoProbe.implicitWidth === 256 && logoProbe.implicitHeight === 256
+  // Firefox-family browsers (Zen) publish no artwork at all: use the favicon too.
+  readonly property bool geckoNoArt: rawArtUrl === "" && activePlayer
+    && /firefox|zen/i.test(String(activePlayer.dbusName || "") + " " + String(activePlayer.desktopEntry || "") + " " + String(activePlayer.identity || ""))
+  readonly property bool browserLogoArt: geckoNoArt || (browserTempArt
+    && logoProbe.status === Image.Ready && logoProbe.implicitWidth === 256 && logoProbe.implicitHeight === 256)
   Image {
     id: logoProbe
     visible: false

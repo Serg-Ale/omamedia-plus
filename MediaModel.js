@@ -95,18 +95,23 @@ function browserKey(value) {
   if (key === "firefox" || key === "firefoxesr") return "firefox"
   if (key === "vivaldi" || key === "vivaldisnapshot") return "vivaldi"
   if (key === "microsoftedge" || key === "edge" || key === "edgedev") return "edge"
-  if (key === "zen") return "zen"
+  if (key === "zen" || key === "zenbrowser" || key === "zentwilight") return "zen"
   return ""
 }
 
-function browserServiceFromTitle(title) {
+// Window titles end in "<page> - <Browser>"; Firefox-family browsers (Zen)
+// use an em dash: "<page> — Zen Browser".
+function splitBrowserTitle(title) {
   var value = String(title || "").trim()
-  var separator = value.lastIndexOf(" - ")
-  if (separator <= 0 || separator + 3 >= value.length) return ""
-  var browser = browserKey(value.substring(separator + 3))
-  if (!browser) return ""
+  var match = /^(.+)\s[-\u2013\u2014]\s(\S[^-\u2013\u2014]*)$/.exec(value)
+  if (!match || !browserKey(match[2])) return null
+  return { page: match[1].trim(), browser: match[2] }
+}
 
-  var tabTitle = value.substring(0, separator).trim()
+function browserServiceFromTitle(title) {
+  var parts = splitBrowserTitle(title)
+  if (!parts) return ""
+  var tabTitle = parts.page
   var services = [
     { name: "YouTube Music", pattern: /\byoutube\s+music\b/i },
     { name: "YouTube", pattern: /\byoutube\b/i },
@@ -123,13 +128,9 @@ function browserServiceFromTitle(title) {
 }
 
 function browserSourceFromTitle(title) {
-  var value = String(title || "").trim()
-  var separator = value.lastIndexOf(" - ")
-  if (separator <= 0 || separator + 3 >= value.length) return ""
-  var browser = browserKey(value.substring(separator + 3))
-  if (!browser) return ""
-
-  return browserServiceFromTitle(title) || value.substring(0, separator).trim()
+  var parts = splitBrowserTitle(title)
+  if (!parts) return ""
+  return browserServiceFromTitle(title) || parts.page
 }
 
 function isBrowserClientForPlayer(client, player) {
